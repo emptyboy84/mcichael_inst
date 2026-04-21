@@ -18,6 +18,8 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <locale>
+#include <codecvt>
 
 // Win32 API 기본 헤더 (반드시 먼저 포함)
 #include <windows.h>
@@ -193,119 +195,56 @@ public:
   }
 
 private:
-  // [데이터 로더] 실제 Standard MIDI File(.mid) 파싱
+  // [데이터 로더] 방금 전해주신 텍스트 파일(CSV 형태) 파서 적용!
   bool LoadSong(int no) {
-    std::wstring filename = std::to_wstring(no) + L".mid";
-    std::string filenameStr(filename.begin(), filename.end());
-    std::ifstream file(filenameStr, std::ios::binary);
+    std::wstring filename = std::to_wstring(no) + L".txt";
+    
+    std::wstring_convert<std::codecvt_utf8<wchar_t>, wchar_t> converter;
+    std::string narrowPath = converter.to_bytes(filename);
+
+    std::ifstream file(narrowPath);
     if (!file.is_open()) return false;
 
     sequence.clear();
+    std::string line;
         
-    auto read32 = [](std::ifstream& f) -> unsigned int {
-        unsigned char b[4]; f.read((char*)b, 4);
-        return (b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3];
-    };
-    auto read16 = [](std::ifstream& f) -> unsigned int {
-        unsigned char b[2]; f.read((char*)b, 2);
-        return (b[0] << 8) | b[1];
-    };
-    auto readVarLen = [](std::ifstream& f) -> unsigned int {
-        unsigned int val = 0; unsigned char b;
-        do { f.read((char*)&b, 1); val = (val << 7) + (b & 0x7F); } while (b & 0x80);
-        return val;
-    };
+    while (std::getline(file, line)) {
+        if (line.empty()) continue;
 
-    char chunkId[5] = {0};
-    file.read(chunkId, 4);
-    if (std::string(chunkId) != "MThd") return false;
-        
-    read32(file); // headerLen
-    read16(file); // format
-    unsigned int numTracks = read16(file);
-    unsigned int division = read16(file); // PPQN
-
-    // 1920 틱(1마디) 기준 내부 시스템(480 PPQN 가정)에 맞추기 위한 스케일
-    double tickScale = 480.0 / division;
-
-    struct TempNote { int pitch; int start; std::wstring lyric; };
-    std::vector<TempNote> pendingNotes;
-
-    for (unsigned int trk = 0; trk < numTracks; ++trk) {
-        file.read(chunkId, 4);
-        if (file.eof() || std::string(chunkId) != "MTrk") break;
-            
-        unsigned int trackLen = read32(file);
-        std::streampos trackEnd = file.tellg() + (std::streamoff)trackLen;
-            
-        unsigned int currentTick = 0;
-        unsigned char runningStatus = 0;
-        std::wstring currentLyric = L"";
-
-        while (file.tellg() < trackEnd && file.good()) {
-            unsigned int delta = readVarLen(file);
-            currentTick += delta;
-                
-            unsigned char status;
-            file.read((char*)&status, 1);
-                
-            if (status < 0x80) {
-                status = runningStatus;
-                file.seekg(-1, std::ios_base::cur);
-            } else {
-                runningStatus = status;
+        // 메타데이터 처리 (예: # Tempo: 90)
+        if (line[0] == '#') {
+            if (line.find("Tempo:") != std::string::npos) {
+                tempo = std::stoi(line.substr(line.find(":") + 1));
             }
-                
-            if (status == 0xFF) { // Meta Event
-                unsigned char metaType; file.read((char*)&metaType, 1);
-                unsigned int len = readVarLen(file);
-                    
-                if (metaType == 0x01 || metaType == 0x05) { // Text or Lyric
-                    std::string text(len, '\0');
-                    file.read(&text[0], len);
-                    int size_needed = MultiByteToWideChar(CP_UTF8, 0, &text[0], (int)text.size(), NULL, 0);
-                    if (size_needed == 0) {
-                        size_needed = MultiByteToWideChar(CP_ACP, 0, &text[0], (int)text.size(), NULL, 0);
-                        currentLyric.resize(size_needed, 0);
-                        MultiByteToWideChar(CP_ACP, 0, &text[0], (int)text.size(), &currentLyric[0], size_needed);
-                    } else {
-                        currentLyric.resize(size_needed, 0);
-                        MultiByteToWideChar(CP_UTF8, 0, &text[0], (int)text.size(), &currentLyric[0], size_needed);
-                    }
-                } else {
-                    file.seekg(len, std::ios_base::cur);
-                }
-            } else if (status == 0xF0 || status == 0xF7) { // SysEx
-                unsigned int len = readVarLen(file);
-                file.seekg(len, std::ios_base::cur);
-            } else {
-                unsigned char data1, data2 = 0;
-                file.read((char*)&data1, 1);
-                if ((status & 0xF0) != 0xC0 && (status & 0xF0) != 0xD0) file.read((char*)&data2, 1);
-                    
-                int cmd = status & 0xF0;
-                if (cmd == 0x90 && data2 > 0) { // Note On
-                    pendingNotes.push_back({data1, (int)(currentTick * tickScale), currentLyric});
-                    currentLyric = L""; // Clear used lyric
-                } else if (cmd == 0x80 || (cmd == 0x90 && data2 == 0)) { // Note Off
-                    for (auto it = pendingNotes.begin(); it != pendingNotes.end(); ++it) {
-                        if (it->pitch == data1) {
-                            int dur = (int)(currentTick * tickScale) - it->start;
-                            sequence.push_back(MidiNote(it->pitch, it->start, dur, it->lyric));
-                            pendingNotes.erase(it);
-                            break;
-                        }
-                    }
-                }
+            else if (line.find("SongNo:") != std::string::npos) {
+                songNo = std::stoi(line.substr(line.find(":") + 1));
             }
+            continue;
         }
-    }
 
+        // 노트 데이터 파싱 (Pitch, StartTime, Duration, Lyric)
+        std::stringstream ss(line);
+        std::string item;
+        int p = 0, start = 0, dur = 0;
+        std::wstring lyr = L"";
+
+        if (std::getline(ss, item, ',')) p = std::stoi(item);
+        if (std::getline(ss, item, ',')) start = std::stoi(item);
+        if (std::getline(ss, item, ',')) dur = std::stoi(item);
+        if (std::getline(ss, item, ',')) {
+            item.erase(0, item.find_first_not_of(" \t\r\n"));
+            item.erase(item.find_last_not_of(" \t\r\n") + 1);
+            lyr = converter.from_bytes(item);
+        }
+
+        sequence.push_back(MidiNote(p, start, dur, lyr));
+    }
+    
     std::sort(sequence.begin(), sequence.end(), [](const MidiNote& a, const MidiNote& b) {
         return a.startTime < b.startTime;
     });
 
-    std::cout << "Loaded Song " << no << " with " << sequence.size() << " notes." << std::endl;
+    std::cout << "Loaded Song " << no << " via CSV text parser." << std::endl;
     return !sequence.empty();
   }
 
