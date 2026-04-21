@@ -20,7 +20,9 @@
                     "ignoreFailures": true
                 }
             ],
-            "preLaunchTask": "C/C++: g++.exe 빌드"
+            "preLaunchTask": "C/C++: g++.exe 빌드",
+            "compilerPath": "C:\\msys64\\ucrt64\\bin\\g++.exe",
+            "intelliSenseMode": "windows-gcc-x64"
         }
     ]
 }
